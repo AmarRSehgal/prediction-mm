@@ -264,7 +264,7 @@ def test_skew_arms_may_share_a_process_with_the_arm_they_modify():
     for base, arms in ((CRYPTO, CRYPTO_SKEW), (NICHE, NICHE_SKEW)):
         for c in arms:
             assert c.book_tilt or c.spot_tilt
-            assert replace(c, name=base.name, book_tilt=False, spot_tilt=False) == base
+            assert replace(c, name=base.name, book_tilt=0.0, spot_tilt=0.0) == base
 
 
 def test_spot_tilt_is_zero_while_the_coefficient_is_unset_or_the_book_is_flat():

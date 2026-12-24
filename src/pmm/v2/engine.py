@@ -78,9 +78,10 @@ class ArmConfig:
     unwind_multiple: float = 5.0
     # Book skew (2026-12-24). book_tilt moves fair value by the Kalshi book's microprice
     # minus its mid; spot_tilt prices the contract at the spot the Binance book is leaning
-    # toward. Both are per arm, on top of the fair value every arm in the process shares.
-    book_tilt: bool = False
-    spot_tilt: bool = False
+    # toward. Both are sensitivities (multiples of the base setting, 0 = off) and per arm,
+    # on top of the fair value every arm in the process shares.
+    book_tilt: float = 0.0
+    spot_tilt: float = 0.0
 
 
 # Phase 3 (from 2026-11-04): every v2 arm, ladders included. Phases 1-2 are under archive/.
@@ -91,10 +92,10 @@ CRYPTO = ArmConfig("v2_crypto", "crypto",
                    step_s=0.5, universe_refresh_s=300.0, unwind_s=900.0)   # hourly markets
 
 # Skew arms run in the same process as the arm each one modifies, on the same feed.
-NICHE_SKEW = (replace(NICHE, name="v2_niche_micro", book_tilt=True),)
-CRYPTO_SKEW = (replace(CRYPTO, name="v2_crypto_bookskew", book_tilt=True),
-               replace(CRYPTO, name="v2_crypto_spotskew", spot_tilt=True),
-               replace(CRYPTO, name="v2_crypto_skew", book_tilt=True, spot_tilt=True))
+NICHE_SKEW = (replace(NICHE, name="v2_niche_micro", book_tilt=1.0),)
+CRYPTO_SKEW = (replace(CRYPTO, name="v2_crypto_bookskew", book_tilt=1.0),
+               replace(CRYPTO, name="v2_crypto_spotskew", spot_tilt=1.0),
+               replace(CRYPTO, name="v2_crypto_skew", book_tilt=1.0, spot_tilt=1.0))
 
 # Latency ladders: the same strategy at five order latencies from instant to the
 # existing arms' 0.5s, all on a faster step so the rungs differ only in latency.
@@ -289,9 +290,8 @@ class Engine:
         cfg = arm.cfg
         if cfg.book_tilt:
             micro = book.skew()[1]
-            fv += micro - book.mid_c if micro is not None else 0.0
-        if cfg.spot_tilt:
-            fv += m.spot_tilt_c
+            fv += cfg.book_tilt * (micro - book.mid_c) if micro is not None else 0.0
+        fv += cfg.spot_tilt * m.spot_tilt_c
         mode = self._mode(arm, m, now_dt)
         pos = arm.portfolio.position(m.ticker, m.subsector)
         pos.last_mid_dollars = book.mid_c / 100.0

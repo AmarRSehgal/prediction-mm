@@ -145,7 +145,9 @@ same feed and compared with it over the days both ran:
 | `v2_crypto_spotskew` | priced at the spot Binance's book leans toward | `v2_crypto` |
 | `v2_crypto_skew` | both | `v2_crypto` |
 
-The Kalshi-book tilt has no fitted parameter. The spot tilt has one per symbol,
+Each tilt is a sensitivity on `ArmConfig` (`book_tilt`, `spot_tilt`: a multiple of the base
+setting, 0 = off), so a rung at half or double is one `replace(...)` away. Kalshi fills are
+too sparse to run a ladder here; the Polymarket bot runs one. The Kalshi-book tilt has no fitted parameter. The spot tilt has one per symbol,
 `SPOT_BETA_BPS` in `v2/fairvalue.py`, set once from a recording
 (`polymarket-btc-options/research/skew_eval.py`) and then held.
 
