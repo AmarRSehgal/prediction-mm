@@ -148,11 +148,18 @@ class SpotVol:
         return math.sqrt((self.var or 0.0) * 525_960) * self.bump
 
 
-# Expected spot move, in basis points over the next few seconds, per unit of imbalance in
-# Binance's top 20 levels. Set once from a recording (polymarket-btc-options
-# research/skew_eval.py) and then held: a coefficient re-fitted while its arm trades
-# cannot be scored. 0 switches the spot tilt off for that symbol.
-SPOT_BETA_BPS = {"BTCUSDT": 0.0, "ETHUSDT": 0.0}
+# Expected spot move, in basis points over the next ~10 seconds, per unit of imbalance in
+# Binance's top 20 levels (centred on its slow average). Set once from a recording and
+# then held: a coefficient re-fitted while its arm trades cannot be scored. 0 = off.
+#
+# Calibrated 2026-12-24 from 25 minutes of each book at 4 samples a second
+# (polymarket-btc-options research/skew_eval.py; fit on the first half, scored on the second):
+#   BTCUSDT  1s 0.295 (t 8.1)   5s 0.520 (t 2.7)   10s 0.296 (t 0.8)   gone by 30s
+#   ETHUSDT  1s 0.493 (t 6.3)   5s 1.212 (t 2.9)   10s 1.251 (t 1.4)   gone by 60s
+# BTC takes its 10s fit, which is also its 1s fit. ETH's 10s fit over-reacts badly at 1s
+# (out-of-sample R2 -0.45), so it takes half of it: 0.6 scored positive at every horizon
+# from 1s to 60s. One morning's data; re-fit after a week before changing either.
+SPOT_BETA_BPS = {"BTCUSDT": 0.30, "ETHUSDT": 0.60}
 
 
 class BinanceSpot:
