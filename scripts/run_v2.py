@@ -24,10 +24,10 @@ import pandas as pd
 from pmm.analysis.taxonomy import classify
 from pmm.config import Config
 from pmm.kalshi.client import KalshiClient
-from pmm.v2.engine import CRYPTO, CRYPTO_LADDER, NICHE, NICHE_LADDER, Engine
+from pmm.v2.engine import CRYPTO, CRYPTO_LADDER, CRYPTO_SKEW, NICHE, NICHE_LADDER, NICHE_SKEW, Engine
 
 
-ARMS = {"crypto": (CRYPTO,), "niche": (NICHE,),
+ARMS = {"crypto": (CRYPTO,) + CRYPTO_SKEW, "niche": (NICHE,) + NICHE_SKEW,
         "crypto_ladder": CRYPTO_LADDER, "niche_ladder": NICHE_LADDER}
 
 

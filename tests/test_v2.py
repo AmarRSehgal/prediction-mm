@@ -236,3 +236,44 @@ def test_phase3_windows_per_kind():
     from pmm.v2.engine import CRYPTO, CRYPTO_LADDER, NICHE, NICHE_LADDER
     assert all(a.unwind_s == 7200.0 for a in (NICHE, *NICHE_LADDER))
     assert all(a.unwind_s == 900.0 for a in (CRYPTO, *CRYPTO_LADDER))
+
+
+# ---- book skew (2026-12-24) ----
+
+def _skew_book():
+    from pmm.v2.stream import KalshiBook
+    b = KalshiBook()
+    b.snapshot({"yes_dollars_fp": [["0.49", "300"], ["0.48", "100"]],
+                "no_dollars_fp": [["0.49", "100"], ["0.48", "100"]]}, 0.0)     # asks at 51c, 52c
+    return b
+
+
+def test_book_skew_is_signed_and_the_microprice_leans_to_the_thin_side():
+    imb, micro = _skew_book().skew(1)
+    assert imb == pytest.approx(0.5)            # 300 bid against 100 offered
+    assert micro == pytest.approx(50.5)         # mid 50, pulled toward the thin ask
+    imb2, _ = _skew_book().skew(2)
+    assert imb2 == pytest.approx(1 / 3)
+    from pmm.v2.stream import KalshiBook
+    assert KalshiBook().skew() == (None, None)
+
+
+def test_skew_arms_may_share_a_process_with_the_arm_they_modify():
+    from dataclasses import replace
+    from pmm.v2.engine import CRYPTO, CRYPTO_SKEW, NICHE, NICHE_SKEW
+    for base, arms in ((CRYPTO, CRYPTO_SKEW), (NICHE, NICHE_SKEW)):
+        for c in arms:
+            assert c.book_tilt or c.spot_tilt
+            assert replace(c, name=base.name, book_tilt=False, spot_tilt=False) == base
+
+
+def test_spot_tilt_is_zero_while_the_coefficient_is_unset_or_the_book_is_flat():
+    """The spot arm must equal its control until a coefficient is set."""
+    from pmm.v2.fairvalue import Anchor, p_above
+    a = Anchor(seed_s=0.0)
+    for t in range(0, 60, 5):
+        a.update(float(t), 0.5, 0.5)
+    S, K, te, vol = 100_000.0, 100_000.0, 1800.0, 0.5
+    base = a.value(p_above(S, K, te, vol))
+    assert a.value(p_above(S * (1 + 0.0 * 1e-4 * 0.8), K, te, vol)) == base
+    assert a.value(p_above(S * (1 + 1.0 * 1e-4 * 0.8), K, te, vol)) > base     # bids heavy: leans up

@@ -127,6 +127,33 @@ State: `research/data/ab/<arm>/` (`portfolio.json`, `fills.jsonl`,
 `settlements.jsonl`, `status.json`) and `research/data/ab/daily.jsonl`.
 Paper only: `pmm.v2` has no order path at all.
 
+## Book skew (added 2026-12-24)
+
+Does the shape of the order book say which way the next move leans? Two books are read:
+the Kalshi market's own (imbalance and microprice over the best three levels a side,
+`KalshiBook.skew`) and, for the crypto strikes, Binance's top 20 levels in the underlying
+(`BinanceSpot.imb`). Imbalance is `(bids - asks) / (bids + asks)`; the microprice is the
+mid pulled toward the thinner side.
+
+Four arms, each one change to an existing v2 arm, running in that arm's process on the
+same feed and compared with it over the days both ran:
+
+| arm | change | in |
+|---|---|---|
+| `v2_niche_micro` | fair value moves by microprice minus mid | `v2_niche` |
+| `v2_crypto_bookskew` | the same Kalshi-book tilt | `v2_crypto` |
+| `v2_crypto_spotskew` | priced at the spot Binance's book leans toward | `v2_crypto` |
+| `v2_crypto_skew` | both | `v2_crypto` |
+
+The Kalshi-book tilt has no fitted parameter. The spot tilt has one per symbol,
+`SPOT_BETA_BPS` in `v2/fairvalue.py`, set once from a recording
+(`polymarket-btc-options/research/skew_eval.py`) and then held.
+
+Every v2 fill now records both imbalances, and the report publishes `skew_markouts`: the
+60-second markout of every fill, split by whether the book leaned with the fill or
+against it. That number exists for every arm, skew or not, and is the first thing to
+read: if fills against the lean mark out worse, the tilt has something to work with.
+
 ## Layout
 
 ```

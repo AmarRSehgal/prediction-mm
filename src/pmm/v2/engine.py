@@ -37,7 +37,8 @@ from pmm.trader.position import Fill, load_portfolio, save_portfolio
 from pmm.trader.schedule import compute_window
 from pmm.trader.subsector_tuning import get as get_tuning, is_in_blackout
 from pmm.trader.universe import discover_markets
-from pmm.v2.fairvalue import Anchor, BinanceSpot, EWVar, SpotVol, p_above, prob_sigma_c, twap_t_eff
+from pmm.v2.fairvalue import (SPOT_BETA_BPS, Anchor, BinanceSpot, EWVar, SpotVol, p_above, prob_sigma_c,
+                               twap_t_eff)
 from pmm.v2.quote import QUIET, REDUCE_ONLY, TWO_SIDED, UNWIND, EdgeParams, close_quote, desired_quotes
 from pmm.v2.stream import KalshiStream, Print
 from pmm.v2.venue import PaperVenue
@@ -75,6 +76,11 @@ class ArmConfig:
     unwind_s: float = 7200.0
     adv_participation: float = 0.10
     unwind_multiple: float = 5.0
+    # Book skew (2026-12-24). book_tilt moves fair value by the Kalshi book's microprice
+    # minus its mid; spot_tilt prices the contract at the spot the Binance book is leaning
+    # toward. Both are per arm, on top of the fair value every arm in the process shares.
+    book_tilt: bool = False
+    spot_tilt: bool = False
 
 
 # Phase 3 (from 2026-11-04): every v2 arm, ladders included. Phases 1-2 are under archive/.
@@ -83,6 +89,12 @@ CRYPTO = ArmConfig("v2_crypto", "crypto",
                    EdgeParams(order_size=3, q_max=10, k_base_c=1.0, k_vol=1.0, k_skew_c=2.0,
                               band_lo_c=8, band_hi_c=92),
                    step_s=0.5, universe_refresh_s=300.0, unwind_s=900.0)   # hourly markets
+
+# Skew arms run in the same process as the arm each one modifies, on the same feed.
+NICHE_SKEW = (replace(NICHE, name="v2_niche_micro", book_tilt=True),)
+CRYPTO_SKEW = (replace(CRYPTO, name="v2_crypto_bookskew", book_tilt=True),
+               replace(CRYPTO, name="v2_crypto_spotskew", spot_tilt=True),
+               replace(CRYPTO, name="v2_crypto_skew", book_tilt=True, spot_tilt=True))
 
 # Latency ladders: the same strategy at five order latencies from instant to the
 # existing arms' 0.5s, all on a faster step so the rungs differ only in latency.
@@ -103,6 +115,7 @@ class Mkt:
     strike: float = 0.0
     symbol: str = ""
     vol_24h: float = 0.0          # contracts, from the universe refresh; drives the phase-3 unwind
+    spot_tilt_c: float = 0.0      # crypto: what the Binance book's lean is worth, in cents
     anchor: Anchor = field(default_factory=Anchor)
     fv_var: EWVar = field(default_factory=lambda: EWVar(1800.0, 1.0))
     last_var_t: float = 0.0
@@ -140,10 +153,12 @@ class Engine:
         cfgs = (cfgs,) if isinstance(cfgs, ArmConfig) else tuple(cfgs)
         base = cfgs[0]
         # Arms in one process share the feed, the universe and the fair value, so they
-        # may differ in nothing but name and latency. Anything else is a config error.
+        # may differ in nothing but name, latency and the per-arm skew tilts. Anything else
+        # is a config error.
         for c in cfgs[1:]:
-            if replace(c, name=base.name, latency_s=base.latency_s) != base:
-                raise ValueError(f"{c.name} differs from {base.name} in more than latency")
+            if replace(c, name=base.name, latency_s=base.latency_s, book_tilt=base.book_tilt,
+                       spot_tilt=base.spot_tilt) != base:
+                raise ValueError(f"{c.name} differs from {base.name} in more than latency and skew tilts")
         self.cfg, self.client, self.series_df = base, client, series_df
         self.arms = [Arm(c, data_root / c.name) for c in cfgs]
         self.fee_book = FeeBook.from_series_frame(series_df)
@@ -264,11 +279,19 @@ class Engine:
         fv = v * 100.0
         if abs(fv - mid) > self.cfg.max_fv_gap_c:
             return "fv_gap", None, 0.0
+        imb = self.spot.imb.get(m.symbol) if now - self.spot.imb_updated.get(m.symbol, 0) < 2.0 else None
+        lean = S * (1 + SPOT_BETA_BPS.get(m.symbol, 0.0) * 1e-4 * imb) if imb is not None else S
+        m.spot_tilt_c = (m.anchor.value(p_above(lean, m.strike, te, vol.annual)) - v) * 100.0
         return None, fv, prob_sigma_c(S, m.strike, te, vol.annual, 10.0)
 
     def _quote(self, arm: Arm, m: Mkt, book, fv: float, sigma: float, now: float, now_dt: datetime,
                deltas: dict[str, float]):
         cfg = arm.cfg
+        if cfg.book_tilt:
+            micro = book.skew()[1]
+            fv += micro - book.mid_c if micro is not None else 0.0
+        if cfg.spot_tilt:
+            fv += m.spot_tilt_c
         mode = self._mode(arm, m, now_dt)
         pos = arm.portfolio.position(m.ticker, m.subsector)
         pos.last_mid_dollars = book.mid_c / 100.0
@@ -435,6 +458,8 @@ class Engine:
                     "side": f.side, "price_c": f.price_c, "size": f.size, "fee": fee, "tactic": f.tactic,
                     "fv_at_place_c": f.fv_at_place_c, "age_s": f.t - f.placed_t,
                     "mid_c": book.mid_c if book else None, "position": pos.yes_contracts,
+                    "skew": {"book_imb3": book.skew()[0] if book else None,
+                             "spot_imb20": self.spot.imb.get(m.symbol) if self.spot else None},
                     "hours_to_close": (m.close_time.timestamp() - f.t) / 3600, "markouts": {}})
                 log.info("FILL %s %s %s %d @ %dc (%s) -> pos %d", arm.cfg.name, f.ticker, f.side, f.size,
                          f.price_c, f.tactic, pos.yes_contracts)

@@ -70,6 +70,16 @@ for _k in ("crypto", "niche"):
     for _ms in LADDER_MS:
         ARMS[f"v2_{_k}_{_ms}ms"] = ("treatment", f"v2_{_k} at {_ms}ms order latency on a faster re-quote step "
                                                  "(latency ladder).")
+# Book-skew arms, added 2026-12-24. Each changes one thing in an existing v2 arm and runs
+# in that arm's process on the same feed, so each is compared with it, not with v1.
+SKEW_CONTROL = {"v2_niche_micro": "v2_niche", "v2_crypto_bookskew": "v2_crypto",
+                "v2_crypto_spotskew": "v2_crypto", "v2_crypto_skew": "v2_crypto"}
+ARMS["v2_niche_micro"] = ("treatment", "v2_niche with fair value moved by the Kalshi book's microprice minus "
+                                       "its mid (top three levels a side).")
+ARMS["v2_crypto_bookskew"] = ("treatment", "v2_crypto with the same Kalshi-book tilt.")
+ARMS["v2_crypto_spotskew"] = ("treatment", "v2_crypto priced at the spot the Binance book is leaning toward "
+                                           "(imbalance of its top 20 levels).")
+ARMS["v2_crypto_skew"] = ("treatment", "v2_crypto with both the Kalshi-book and the Binance-book tilt.")
 ARMS = {k: (r, d + f" Phase {PHASE}: {PHASE_RULE.removeprefix('every v2 arm ')}.") if k.startswith("v2_") else (r, d)
         for k, (r, d) in ARMS.items()}
 KILL = [f"A treatment whose realized expectancy per resolved contract is negative after {MIN_CONTRACTS} "
@@ -79,6 +89,8 @@ KILL = [f"A treatment whose realized expectancy per resolved contract is negativ
         "Written before the first v2 paper fill (2026-09-25), carried unchanged into phase 2 (2026-10-30); "
         "not moved after seeing results."]
 CAVEATS = [
+    "The four book-skew arms joined on 2026-12-24 and are compared with the v2 arm each one modifies, "
+    "over the days both ran. The spot tilt's coefficient was set once from a recording and is held.",
     "Paper fills. v2's venue is stricter than v1's: v2 queues behind the size at its own price and "
     "waits 0.5s for acks and cancels; v1 queues behind the top of book and fills instantly. "
     "That bias works against v2.",
@@ -219,6 +231,28 @@ def live_markouts(path: Path) -> dict | None:
     return {h: round(sum(v) / len(v), 3) for h, v in sorted(acc.items(), key=lambda kv: int(kv[0]))} or None
 
 
+def skew_markouts(data: Path, horizon: str = "60") -> list[dict]:
+    """Every v2 fill's 60s markout, split by whether the book leaned WITH the fill (bought
+    while it leaned up) or AGAINST it. Fills carry skew from 2026-12-24."""
+    acc = defaultdict(list)
+    for path in data.glob("v2_*/fills.jsonl"):
+        for line in path.read_text().splitlines():
+            try:
+                f = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            m = (f.get("markouts") or {}).get(horizon)
+            s = 1 if f.get("side") == "buy" else -1
+            for feat, x in (f.get("skew") or {}).items():
+                if m is not None and x:
+                    acc[(feat, "with" if s * x > 0 else "against")].append(m)
+    return [{"feature": feat, "horizon_s": int(horizon),
+             **{side: {"fills": len(acc[(feat, side)]),
+                       "markout_c": round(sum(acc[(feat, side)]) / len(acc[(feat, side)]), 3)
+                       if acc[(feat, side)] else None} for side in ("with", "against")}}
+            for feat in ("book_imb3", "spot_imb20")]
+
+
 def ladder_of(name: str) -> dict | None:
     if not name.endswith("ms"):
         return None
@@ -260,7 +294,7 @@ def down_dates() -> set[str]:
 def build(data: Path, client, with_markouts: bool = True, day: str | None = None) -> dict:
     # Candle markouts cost one request per market, so only the three original arms pay
     # for them; every v2 arm (ladder included) also carries its own live markouts.
-    arms = [score_arm(a, data / a / "portfolio.json", client, with_markouts and "ms" not in a) for a in ARMS]
+    arms = [score_arm(a, data / a / "portfolio.json", client, with_markouts and a in ("baseline", "v2_niche", "v2_crypto")) for a in ARMS]
     for a in arms:
         a["live_markouts_c"] = live_markouts(data / a["name"] / "fills.jsonl")
         a["ladder"] = ladder_of(a["name"])
@@ -280,13 +314,18 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
         a["pnl_per_unit"] = round(sum(d) / len(d), 3) if d else None
         a["pnl_per_unit_ci"] = boot_ci(d)
     comps = []
-    for t in ("v2_niche", "v2_crypto"):
-        diff = [x - y for x, y in zip(deltas[t], deltas["baseline"])]
+    for t, control in [("v2_niche", "baseline"), ("v2_crypto", "baseline")] + list(SKEW_CONTROL.items()):
+        # Paired by day: an arm that joined later is compared only over the days both ran.
+        days = [r1["date"] for r0, r1 in zip(rows, rows[1:])
+                if all(a in r0 and a in r1 for a in (t, control)) and r1["date"] not in down]
+        by = {a: {r1["date"]: r1[a] - r0[a] for r0, r1 in zip(rows, rows[1:]) if a in r0 and a in r1}
+              for a in (t, control)}
+        diff = [by[t][d] - by[control][d] for d in days]
         ci = boot_ci(diff)
         n = len(diff)
         verdict = ("collecting" if n < MIN_DAYS or ci is None else
                    "better" if ci[0] > 0 else "worse" if ci[1] < 0 else "indistinguishable")
-        comps.append({"treatment": t, "control": "baseline", "metric": "pnl_per_day",
+        comps.append({"treatment": t, "control": control, "metric": "pnl_per_day",
                       "diff": round(sum(diff) / n, 3) if n else None, "ci": ci, "verdict": verdict})
     n_days = sum(1 for r in rows[1:] if r["date"] not in down)
     daily, prev = [], {}
@@ -305,6 +344,7 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
         "status": "verdict" if n_days >= MIN_DAYS else "collecting",
         "headline": headline(n_days, arms, comps),
         "arms": arms, "comparisons": comps, "daily": daily, "latency_curve": latency_curve(arms),
+        "skew_markouts": skew_markouts(data),
         "kill_criteria": KILL, "caveats": CAVEATS,
     }
 
@@ -317,6 +357,8 @@ def headline(n_days, arms, comps) -> str:
                 f"Running totals, not results: {'; '.join(bits)}.")
     parts = []
     for c in comps:
+        if c["control"] != "baseline" or not c["ci"]:
+            continue
         lo, hi = c["ci"]
         parts.append(f"{c['treatment']} {c['verdict']} than v1 ({c['diff']:+.2f}/day, 95% CI {lo:+.2f} to {hi:+.2f})")
     return f"After {n_days} days: " + "; ".join(parts) + f". v1 itself: {base['pnl']:+.2f}."

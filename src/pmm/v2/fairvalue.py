@@ -148,13 +148,24 @@ class SpotVol:
         return math.sqrt((self.var or 0.0) * 525_960) * self.bump
 
 
+# Expected spot move, in basis points over the next few seconds, per unit of imbalance in
+# Binance's top 20 levels. Set once from a recording (polymarket-btc-options
+# research/skew_eval.py) and then held: a coefficient re-fitted while its arm trades
+# cannot be scored. 0 switches the spot tilt off for that symbol.
+SPOT_BETA_BPS = {"BTCUSDT": 0.0, "ETHUSDT": 0.0}
+
+
 class BinanceSpot:
-    """Pushed best bid/offer mids for a few symbols, feeding a SpotVol each."""
+    """Pushed best bid/offer mids for a few symbols, feeding a SpotVol each, plus the
+    imbalance of each symbol's top 20 book levels (`imb`) for the spot-tilt arms."""
 
     def __init__(self, symbols: tuple[str, ...]):
         self.symbols = symbols
         self.mid: dict[str, float] = {}
         self.updated: dict[str, float] = {}
+        self.imb: dict[str, float] = {}
+        self.imb_updated: dict[str, float] = {}
+        self._imb_avg: dict[str, float] = {}
         self.vol = {s: SpotVol(s) for s in symbols}
         self._stop = False
 
@@ -166,18 +177,31 @@ class BinanceSpot:
         self._stop = True
 
     async def run(self):
-        url = BINANCE_WS + "/".join(f"{s.lower()}@bookTicker" for s in self.symbols)
+        url = BINANCE_WS + "/".join(f"{s.lower()}@{ch}" for s in self.symbols
+                                    for ch in ("bookTicker", "depth20@100ms"))
         backoff = 1.0
         while not self._stop:
             try:
                 async with websockets.connect(url, ping_interval=20, ping_timeout=10, max_queue=None) as ws:
                     backoff = 1.0
                     async for raw in ws:
-                        d = json.loads(raw).get("data") or {}
+                        msg = json.loads(raw)
+                        d = msg.get("data") or {}
+                        now = time.time()
+                        if "bids" in d:           # depth20: no symbol in the payload, only in the stream name
+                            sym = (msg.get("stream") or "").split("@")[0].upper()
+                            bid, ask = (sum(float(q) for _, q in d[k]) for k in ("bids", "asks"))
+                            if sym in self.vol and bid + ask > 0:
+                                x = (bid - ask) / (bid + ask)
+                                # Centred on its own slow average: a book lopsided all hour
+                                # is level, which the anchor already carries; the lean is the change.
+                                k = 1 - 0.5 ** ((now - self.imb_updated.get(sym, now)) / 120.0)
+                                self._imb_avg[sym] = self._imb_avg.get(sym, x) + k * (x - self._imb_avg.get(sym, x))
+                                self.imb[sym], self.imb_updated[sym] = x - self._imb_avg[sym], now
+                            continue
                         sym = d.get("s")
                         if sym not in self.vol:
                             continue
-                        now = time.time()
                         m = (float(d["b"]) + float(d["a"])) / 2
                         self.mid[sym], self.updated[sym] = m, now
                         self.vol[sym].on_price(m, now)

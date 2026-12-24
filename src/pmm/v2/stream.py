@@ -71,6 +71,23 @@ class KalshiBook:
         """Visible size a YES `side` order at `price_c` would queue behind."""
         return self.yes.get(price_c, 0.0) if side == "buy" else self.no.get(100 - price_c, 0.0)
 
+    def skew(self, k: int = 3) -> tuple[float | None, float | None]:
+        """(imbalance, microprice) over the best `k` levels a side.
+
+        Imbalance is (bids - asks) / (bids + asks): positive means more resting bids,
+        so the next move leans up. The microprice is the mid pulled toward the THINNER
+        side, the one about to give way. Measured before it is trusted: fills record
+        the imbalance and ab_report splits their markouts by it.
+        """
+        b, a = self.best_bid, self.best_ask
+        if b is None or a is None or b >= a:
+            return None, None
+        bid = sum(s for _, s in sorted(self.yes.items(), reverse=True)[:k])
+        ask = sum(s for _, s in sorted(self.no.items(), reverse=True)[:k])
+        if bid + ask <= 0:
+            return None, None
+        return (bid - ask) / (bid + ask), (b * ask + a * bid) / (bid + ask)
+
     def impact_mid(self, depth: float) -> float | None:
         """Average of the VWAPs to sell and to buy `depth` contracts.
 
