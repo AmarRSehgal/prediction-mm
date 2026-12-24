@@ -448,6 +448,7 @@ class Engine:
         m = self.mkts.get(pr.ticker)
         if m is None:
             return
+        self._record_print(pr)
         for arm in self.arms:
             for f in arm.venue.on_print(pr):
                 pos = arm.portfolio.position(f.ticker, m.subsector)
@@ -466,6 +467,20 @@ class Engine:
                     "hours_to_close": (m.close_time.timestamp() - f.t) / 3600, "markouts": {}})
                 log.info("FILL %s %s %s %d @ %dc (%s) -> pos %d", arm.cfg.name, f.ticker, f.side, f.size,
                          f.price_c, f.tactic, pos.yes_contracts)
+
+    def _record_print(self, pr: Print):
+        """Every print with the book it traded into, five levels a side: the raw material
+        for studying queue position and the size behind a price. One file per process,
+        and not from the ladder processes, which see the same markets."""
+        if "ms" in self.cfg.name:
+            return
+        book = self.stream.books.get(pr.ticker)
+        row = {k: getattr(pr, k) for k in pr.__dataclass_fields__}
+        if book is not None:
+            row["bids"] = sorted(book.yes.items(), reverse=True)[:5]
+            row["asks"] = [(100 - p, s) for p, s in sorted(book.no.items(), reverse=True)[:5]]
+        with open(self.arms[0].data.parent / f"tape_{self.cfg.kind}.jsonl", "a") as f:
+            f.write(json.dumps(row, default=str) + "\n")
 
     def _markouts(self, arm: Arm, now: float):
         keep = []
