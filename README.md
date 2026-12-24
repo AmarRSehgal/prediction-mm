@@ -271,3 +271,52 @@ Known live-mode bugs (paper mode is unaffected, but fix before live):
   `~/.config/prediction-mm/`.
 - Paper before live. Small before big.
 - Never run with `--live` casually. The prompt exists for a reason.
+
+## Future work
+
+Each item: what, why, how, done when. Nothing below is built; the 2026-12-24 review of this repo
+did not start (the time went to polymarket-btc-options), so the code is as of `ca8fdc0`.
+
+1. **Order placement, agreed plan.** (1) Done: book + tape recorder
+   (`research/data/ab/tape_{crypto,niche}.jsonl`, every print with five levels a side). (2) After
+   about a week of data, an offline study under `research/`: fill probability by queue ahead,
+   markout by size resting behind a price, and wall persistence; read first Moallemi & Yuan (value
+   of queue position), Huang-Lehalle-Rosenbaum (queue-reactive model), Cont-Stoikov-Talreja. Done
+   when each has a table with n and a CI. (3) Two paper arms: support credit (edge discount for
+   size resting behind our price), and never step in front of nothing. (4) Utility-scored ladder:
+   per level, utility = fill probability x (edge - expected post-fill markout); best level per band
+   per side, a switching cost for forfeited queue, joint scoring of levels, size by support. Arms
+   change only between phases.
+2. **Re-fit the skew coefficients.** After a week of sessions, re-fit the Binance imbalance slope
+   from the recorded skew before changing `SPOT_BETA_BPS` (BTC 0.30, ETH 0.60); change it only
+   between phases, and only if the out-of-sample fit at the target horizon beats the current value.
+3. **Cleanup not done.** Map what the live processes import (start at
+   `com.amar.pmm_paper_session` -> `scripts/session.py` -> `scripts/paper_launch.py` / `run_v2.py`,
+   and `run_report.sh` -> `scripts/ab_report.py`) and delete what nothing reaches. Candidates to
+   check, not yet verified: `src/pmm/analysis/`, `collector/`, `storage/`, and the older scripts
+   (`fast_scan`, `comprehensive_analysis`, `subsector_depth_analysis`, `generate_subsector_docs`,
+   `quoter_counterfactual`, `overnight_runner.sh`). The `baseline` arm runs v1 from
+   `.worktrees/baseline` at tag `paper-ab-baseline`, so `src/pmm/trader/` on `main` may be
+   deletable only if `scripts/ab_report.py` and the tests do not import it. Done when the suite is
+   green, every entry point imports, and the report JSON from old and new trees is identical.
+4. **Report depth not done** (offline, `scripts/ab_report.py`), mirroring polymarket-btc-options:
+   per-arm P&L split into spread capture, adverse selection (markout), inventory carry and fees;
+   time-weighted position, max and time at limit; fill age and tactic mix; quote uptime; per
+   comparison a p-value, minimum detectable effect and sessions needed, from the day-to-day
+   variance of the paired differences; a multiple-comparison summary across arms. New fields must
+   pass `validate_predictions.py kalshi_mm_paper`.
+5. **Robustness not reviewed.** Check that `ab_report.py` refuses to write on empty or short data
+   and replaces its output atomically, that `run_report.sh` exits non-zero on failure, and that
+   every REST call in `kalshi/client.py` has a timeout and bounded retries. Add a test per guard.
+6. **Professional-desk questions, not yet measured.** Free data: Kalshi REST market data and
+   `/historical/*` candles and trades (keyless), NWS `api.weather.gov` and NOAA NBM/HRRR/GFS and
+   ECMWF open data for the weather series, BLS v1 for releases, Deribit DVOL and the Binance mirror
+   for the crypto strikes. Questions: forecast-vs-market calibration per series; adverse selection
+   around scheduled releases; whether Kalshi's Liquidity Incentive Program (per-market daily
+   rewards for resting size; scheduled to end 2027-01-01) changes the maker economics; fee drag per
+   arm. Free, needs signup: FRED, BEA, BLS v2. Paid, off (checked 2026-12-24): The Odds API $30-249
+   a month for sports fair values; Predexon $49-249 a month or Tardis.dev (no Kalshi) for book
+   history; Block Scholes GBP 499 a month for implied vol; Kalshi's fee schedule page could not be
+   read (HTTP 429), so the maker-fee figures in `trader/fees.py` are unverified against it.
+7. **Owner's call.** The three `test_KNOWN_BUG_*` quoter defects are in v1, which is frozen as the
+   baseline; decide whether v1 stays on `main` at all once phase 3 ends.
