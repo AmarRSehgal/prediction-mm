@@ -263,7 +263,7 @@ def test_skew_arms_may_share_a_process_with_the_arm_they_modify():
     from pmm.v2.engine import CRYPTO, CRYPTO_SKEW, NICHE, NICHE_SKEW
     for base, arms in ((CRYPTO, CRYPTO_SKEW), (NICHE, NICHE_SKEW)):
         for c in arms:
-            assert c.book_tilt or c.spot_tilt
+            assert c.book_tilt or c.spot_tilt or c.name == "v2_crypto_ref"
             assert replace(c, name=base.name, book_tilt=0.0, spot_tilt=0.0) == base
 
 

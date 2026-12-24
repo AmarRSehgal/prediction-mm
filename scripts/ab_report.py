@@ -72,8 +72,11 @@ for _k in ("crypto", "niche"):
                                                  "(latency ladder).")
 # Book-skew arms, added 2026-12-24. Each changes one thing in an existing v2 arm and runs
 # in that arm's process on the same feed, so each is compared with it, not with v1.
-SKEW_CONTROL = {"v2_niche_micro": "v2_niche", "v2_crypto_bookskew": "v2_crypto",
-                "v2_crypto_spotskew": "v2_crypto", "v2_crypto_skew": "v2_crypto"}
+SKEW_CONTROL = {"v2_niche_micro": "v2_niche", "v2_crypto_bookskew": "v2_crypto_ref",
+                "v2_crypto_spotskew": "v2_crypto_ref", "v2_crypto_skew": "v2_crypto_ref"}
+ARMS["v2_crypto_ref"] = ("treatment", "v2_crypto again, untilted, started flat on 2026-12-24 beside the skew "
+                                      "arms: v2_crypto itself hit its loss limit and is reduce-only, so this "
+                                      "is the control the crypto skew arms are compared with.")
 ARMS["v2_niche_micro"] = ("treatment", "v2_niche with fair value moved by the Kalshi book's microprice minus "
                                        "its mid (top three levels a side).")
 ARMS["v2_crypto_bookskew"] = ("treatment", "v2_crypto with the same Kalshi-book tilt.")

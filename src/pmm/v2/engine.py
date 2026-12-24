@@ -93,7 +93,10 @@ CRYPTO = ArmConfig("v2_crypto", "crypto",
 
 # Skew arms run in the same process as the arm each one modifies, on the same feed.
 NICHE_SKEW = (replace(NICHE, name="v2_niche_micro", book_tilt=1.0),)
-CRYPTO_SKEW = (replace(CRYPTO, name="v2_crypto_bookskew", book_tilt=1.0),
+# v2_crypto_ref is v2_crypto again, untilted, starting flat with the skew arms: v2_crypto
+# itself hit its loss limit and is reduce-only, so it cannot be their control.
+CRYPTO_SKEW = (replace(CRYPTO, name="v2_crypto_ref"),
+               replace(CRYPTO, name="v2_crypto_bookskew", book_tilt=1.0),
                replace(CRYPTO, name="v2_crypto_spotskew", spot_tilt=1.0),
                replace(CRYPTO, name="v2_crypto_skew", book_tilt=1.0, spot_tilt=1.0))
 

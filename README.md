@@ -141,9 +141,13 @@ same feed and compared with it over the days both ran:
 | arm | change | in |
 |---|---|---|
 | `v2_niche_micro` | fair value moves by microprice minus mid | `v2_niche` |
-| `v2_crypto_bookskew` | the same Kalshi-book tilt | `v2_crypto` |
-| `v2_crypto_spotskew` | priced at the spot Binance's book leans toward | `v2_crypto` |
-| `v2_crypto_skew` | both | `v2_crypto` |
+| `v2_crypto_ref` | nothing: `v2_crypto` restarted flat, as the control | |
+| `v2_crypto_bookskew` | the same Kalshi-book tilt | `v2_crypto_ref` |
+| `v2_crypto_spotskew` | priced at the spot Binance's book leans toward | `v2_crypto_ref` |
+| `v2_crypto_skew` | both | `v2_crypto_ref` |
+
+`v2_crypto` itself reached its pre-set loss limit (-$194) and is reduce-only, so it cannot
+be the control; `v2_crypto_ref` is the same arm started flat with the skew arms.
 
 Each tilt is a sensitivity on `ArmConfig` (`book_tilt`, `spot_tilt`: a multiple of the base
 setting, 0 = off), so a rung at half or double is one `replace(...)` away. Kalshi fills are
