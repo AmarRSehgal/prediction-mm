@@ -33,6 +33,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 from pmm.config import Config
 from pmm.kalshi.client import KalshiClient
 from pmm.trader.position import Fill, MarketPosition, load_portfolio
+from pmm.v2.engine import CRYPTO, NICHE
 
 DOWNTIME = Path.home() / "personal" / "automation" / "downtime.json"
 PHASE = 3
@@ -59,6 +60,7 @@ PHASES = [{"phase": 1, "started": "2026-09-25", "ended": "2026-10-29",
 MIN_DAYS = 14
 MIN_CONTRACTS = 200
 BOOT = 2000
+DECOMP_H = "60"   # the markout horizon that splits adverse selection from carry
 ARMS = {
     "baseline": ("control", "v1 unchanged: Avellaneda-Stoikov quotes around the touch mid on niche "
                             "markets, crossing the spread to flatten before game windows and closes."),
@@ -272,6 +274,73 @@ def skew_markouts(data: Path, horizon: str = "60") -> list[dict]:
             for feat in ("book_imb3", "spot_imb20")]
 
 
+def flow(path: Path, final: dict[str, float], limit: int, pnl: float) -> dict:
+    """An arm's fills.jsonl as its `decomposition` (dollars), `inventory` and `fill_stats`.
+    Per fill, side x (final price - fill price) splits into spread (the mid it traded at minus
+    its price), adverse (that mid's move by DECOMP_H) and carry (from there to the final price:
+    settlement or the last mark, in `final`). unattributed is the rest of the arm's reported
+    pnl, so the four sum to it: fees, unsplit (fills with no mid or no markout at DECOMP_H) and
+    ledger_gap, the reported pnl minus the cash flows of these same fills. The gap is not zero:
+    MarketPosition.add_fill resets the cost basis to the exit price on a partial close.
+    Inventory is |position| per market, time-weighted from its first fill to its close or the
+    arm's last fill."""
+    spread = carry = unsplit = fees = 0.0
+    by_h = defaultdict(lambda: [0, 0, 0.0])        # horizon -> fills, contracts, dollars
+    lost = size = 0
+    ages = []
+    paths = defaultdict(list)
+    for line in path.read_text().splitlines():
+        try:
+            f = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        s, q, mid, marks = (1 if f["side"] == "buy" else -1), f["size"], f["mid_c"], f["markouts"]
+        size += q
+        fees += f["fee"]
+        ages.append(f["age_s"])
+        paths[f["ticker"]].append((f["t"], f["position"], f["t"] + f["hours_to_close"] * 3600))
+        total = q * s * (final[f["ticker"]] - f["price_c"]) / 100
+        if mid is None or marks.get(DECOMP_H) is None:
+            lost += 1
+            unsplit += total
+            continue
+        edge = s * (mid - f["price_c"])
+        spread += q * edge / 100
+        carry += total - q * marks[DECOMP_H] / 100
+        for h, m in marks.items():
+            if m is not None:          # markout = side x (mid at h - price), so m - edge is the mid's move
+                a = by_h[h]
+                a[0] += 1
+                a[1] += q
+                a[2] += q * (m - edge) / 100
+    last = max((r[0] for rows in paths.values() for r in rows), default=0.0)
+    area = life = flat = full = peak = 0.0
+    for rows in paths.values():
+        rows.sort()
+        end = min(rows[-1][2], last)
+        for (t, pos, _), nxt in zip(rows, [r[0] for r in rows[1:]] + [end]):
+            dt = max(min(nxt, end) - t, 0.0)
+            area += abs(pos) * dt
+            flat += dt * (pos == 0)
+            full += dt * (abs(pos) >= limit)
+            peak = max(peak, abs(pos))
+        life += max(end - rows[0][0], 0.0)
+    adverse = {h: {"fills": n, "dollars": round(d, 2), "per_contract_c": round(100 * d / c, 3)}
+               for h, (n, c, d) in sorted(by_h.items(), key=lambda kv: int(kv[0]))}
+    parts = {"spread": round(spread, 2), "adverse": adverse.get(DECOMP_H, {"dollars": 0.0})["dollars"],
+             "carry": round(carry, 2)}
+    return {"decomposition": {"horizon_s": int(DECOMP_H), **parts,
+                              "unattributed": round(pnl - sum(parts.values()), 2),
+                              "fees": round(0.0 - fees, 2), "unsplit": round(unsplit, 2), "unsplit_fills": lost,
+                              "ledger_gap": round(pnl - sum(parts.values()) - unsplit + fees, 2),
+                              "adverse_by_horizon": adverse},
+            # limit: the per-market position cap (EdgeParams.q_max)
+            "inventory": {"mean_abs": round(area / life, 3), "max_abs": peak, "limit": limit,
+                          "time_at_limit": round(full / life, 3), "time_flat": round(flat / life, 3),
+                          "turnover_per_h": round(3600 * size / area, 3), "markets": len(paths)} if area else None,
+            "fill_stats": {"median_age_s": round(statistics.median(ages), 1)} if ages else None}
+
+
 def ladder_of(name: str) -> dict | None:
     if not name.endswith("ms"):
         return None
@@ -297,6 +366,14 @@ def latency_curve(arms: list[dict]) -> list[dict]:
     return out
 
 
+def replace(path: Path, text: str):
+    """Whole file or nothing: daily.jsonl is the experiment's paired record, and a run that
+    dies mid-write must not leave it or the published payload cut short."""
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(text)
+    tmp.replace(path)
+
+
 def down_dates() -> set[str]:
     """Days the laptop was shut: every arm sat idle, so they are not paired units of evidence."""
     if not DOWNTIME.exists():
@@ -317,11 +394,17 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
     for a in arms:
         a["live_markouts_c"] = live_markouts(data / a["name"] / "fills.jsonl")
         a["ladder"] = ladder_of(a["name"])
+        # v1 records no mid at fill, markout or position path, so baseline carries none of these.
+        if (data / a["name"] / "fills.jsonl").exists():
+            final = {t: 100 * p["last_mid_dollars"] for t, p in
+                     json.loads((data / a["name"] / "portfolio.json").read_text())["positions"].items()}
+            a.update(flow(data / a["name"] / "fills.jsonl", final,
+                          (CRYPTO if "crypto" in a["name"] else NICHE).edge.q_max, a["pnl"]))
     daily_path = data / "daily.jsonl"
     today = day or datetime.now().date().isoformat()
     rows = [json.loads(x) for x in daily_path.read_text().splitlines()] if daily_path.exists() else []
     rows = [r for r in rows if r["date"] != today] + [{"date": today, **{a["name"]: a["pnl"] for a in arms}}]
-    daily_path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    replace(daily_path, "".join(json.dumps(r) + "\n" for r in rows))
     down = down_dates()
     unscored = {r["date"] for r in rows if r["date"] < SCORED_FROM} - down
     down |= unscored
@@ -414,7 +497,7 @@ def main() -> int:
           f"expected by chance), {len(mc['survive_bonferroni'])} survive Bonferroni: {mc['survive_bonferroni']}")
     if a.output:
         Path(a.output).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.output).write_text(json.dumps(doc, indent=2))
+        replace(Path(a.output), json.dumps(doc, indent=2))
     return 0
 
 

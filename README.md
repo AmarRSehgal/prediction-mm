@@ -100,7 +100,14 @@ per resolved contract, passive vs settled per contract, and the 60s live markout
 Scoring is `scripts/ab_report.py`: per-arm PnL net of fees, exits split by path
 (passive / crossed / settled), realized cents per resolved contract, 5m/60m
 markouts from Kalshi candles computed identically for every arm, and a paired
-day-over-day comparison with bootstrap intervals. On the April record it
+day-over-day comparison with bootstrap intervals. Each v2 arm also carries a
+`decomposition` of its P&L in dollars from its own fill rows (spread against the
+mid recorded with each fill, adverse selection to the 60s markout, carry from
+there to settlement or the last mark, and `unattributed`: fees, the fills that
+have no mid or markout, and `ledger_gap`; the four sum to `pnl`), an `inventory`
+block (time-weighted mean and max absolute position per market against the
+per-market limit, share of time at the limit and flat, contracts traded per
+contract-hour held) and `fill_stats` (median resting age). On the April record it
 reproduces this README's table exactly (Wed session -$33.21: crossed -$34.72,
 passive +$0.83).
 
@@ -272,23 +279,82 @@ Known live-mode bugs (paper mode is unaffected, but fix before live):
 
 ## Future work
 
-Each item: what, why, how, done when. The 2026-12-24 pass removed dead code only (item 3);
-report depth (item 4) was drafted and reverted unverified; robustness (item 5) was not started.
+Each item: what, why, how, done when. The 2026-12-25 pass landed the report's `decomposition`,
+`inventory` and `fill_stats` blocks and the first run of the order-placement study, and found
+item 0.
 
+0. **Reported P&L is wrong for every v2 arm (owner's call; the fix is in a module the live
+   arms import).** `MarketPosition.add_fill` (`src/pmm/trader/position.py`, the closing branch)
+   sets `avg_cost_dollars = price` whenever a closing fill leaves a position open, not only when
+   it flips, so a partial close moves the rest of the position's cost to the exit price and the
+   loss or gain on it is never realized. Measured 2026-12-25 against the cash flows of each
+   arm's own fill list, phase 3 to date: `v2_crypto` reports -$194.71, its fills sum to
+   -$346.66; `v2_niche` -$128.09 against -$184.01; the crypto ladder rungs are $117 to $159
+   better than their fills, the niche rungs $69.65; the four skew arms and `v2_crypto_ref` (two
+   sessions) differ by -$0.30 to -$2.87; `baseline` by $0.01. The
+   engine's loss limit and every published comparison with v1 read the wrong number, in the
+   older v2 arms' favour. The report shows the difference per arm as `decomposition.ledger_gap` and
+   `test_KNOWN_BUG_partial_close_resets_cost_basis_and_shows_as_ledger_gap` pins it. *How:*
+   between phases, reset the cost basis only when the position changes sign; until then, or
+   instead, have `score_arm` total each market from its fills' cash flows plus the mark
+   (offline, changes every published v2 number and the saved `daily.jsonl` history, so it needs
+   a decision on restating). *Done when:* `ledger_gap` is 0.00 for every arm.
 1. **Order placement, agreed plan.** (1) Done: book + tape recorder
-   (`research/data/ab/tape_{crypto,niche}.jsonl`, every print with five levels a side). (2) After
-   about a week of data, an offline study under `research/`: fill probability by queue ahead,
-   markout by size resting behind a price, and wall persistence; read first Moallemi & Yuan (value
-   of queue position), Huang-Lehalle-Rosenbaum (queue-reactive model), Cont-Stoikov-Talreja. Done
-   when each has a table with n and a CI. (3) Two paper arms: support credit (edge discount for
-   size resting behind our price), and never step in front of nothing. (4) Utility-scored ladder:
-   per level, utility = fill probability x (edge - expected post-fill markout); best level per band
-   per side, a switching cost for forfeited queue, joint scoring of levels, size by support. Arms
-   change only between phases.
-2. **Re-fit the skew coefficients.** After a week of sessions, re-fit the Binance imbalance slope
+   (`research/data/ab/tape_{crypto,niche}.jsonl`, every print with five levels a side). (2)
+   Scaffolded: `research/queue_study.py` prints fill probability by queue ahead, 60s markout by
+   size resting behind the fill price, and wall persistence, each with n, a 95% interval and an
+   all-rows baseline. First run, 2026-12-25, on two sessions (9.9h): too thin to act on. Touch
+   joins filled within 300s 65% in the shortest-queue quartile against 27% in the longest
+   (crypto, n=1,150 each) and 45% against 16% (niche, n=889 each); `v2_crypto_ref` fills with the
+   most size behind marked out +0.62c [-0.22, +1.47] against -2.26c [-3.24, -1.29] with the
+   least (n=221 each); niche has 65 fills a bucket and shows nothing; a level 3x its side's
+   median kept half its size 60s later 47% of the time against 84% for other levels (crypto),
+   69% against 81% (niche). *How:* rerun after a week of sessions (about 40h of tape); read
+   first Moallemi & Yuan (value of queue position), Huang-Lehalle-Rosenbaum (queue-reactive
+   model), Cont-Stoikov-Talreja. *Done when:* every row has n >= 100, the size-behind gradient
+   holds per session, and the fill table is checked against real orders (item 2). (3) Two paper
+   arms: support credit (edge discount for size resting behind our price), and never step in
+   front of nothing. (4) Utility-scored ladder: per level, utility = fill probability x (edge -
+   expected post-fill markout); best level per band per side, a switching cost for forfeited
+   queue, joint scoring of levels, size by support. Arms change only between phases.
+2. **Order log for the study (owner's call: it changes the recorder, so only between phases).**
+   The fill table in item 1 is a counterfactual under the paper venue's rule, because nothing
+   records the orders that did not fill, and the book is only seen when something prints, so
+   quiet books are under-sampled. *How:* have `v2/engine.py` append each order's placement
+   (ticker, side, price, queue ahead when it went live) and its end (filled, cancelled) to
+   `<arm>/orders.jsonl`, and a book snapshot on a timer to the tape. *Done when:*
+   `queue_study.py` table 1 runs on real orders and matches the counterfactual or replaces it.
+3. **Re-fit the skew coefficients.** After a week of sessions, re-fit the Binance imbalance slope
    from the recorded skew before changing `SPOT_BETA_BPS` (BTC 0.30, ETH 0.60); change it only
    between phases, and only if the out-of-sample fit at the target horizon beats the current value.
-3. **Cleanup, second half (owner's call).** Removed on 2026-12-24, reached by no plist, session
+4. **Read the decomposition before the next phase.** 2026-12-25, phase 3 to date, 60s horizon:
+   `v2_niche` spread +$433.24, adverse -$317.33, carry -$277.39, 265 unsplit fills -$22.25,
+   fees -$0.29 (fills sum to -$184.01; reported -$128.09 after a +$55.92 ledger gap, item 0);
+   `v2_crypto` spread -$46.38, adverse -$365.22, carry +$87.04, 524 unsplit fills -$22.11
+   (-$346.66; reported -$194.71). Niche earns its spread and gives back more holding (adverse
+   selection grows with the horizon: -1.53c a contract at 10s, -1.88c at 60s, -2.31c at 300s,
+   -2.80c at 3600s, n = 12,311 to 5,586 fills; flat 23% of a market's life, at its 5-contract
+   limit 5%); crypto is filled at or through the mid it records (median fill 2.5s after
+   placing), so it has no spread to give. *How:* nothing to build; choose the phase 4 change
+   from these. *Done when:* the phase 4 rule cites the term it is meant to move.
+5. **Report depth, the rest** (offline, `scripts/ab_report.py`, `flow()`). Not yet reported:
+   spread and adverse selection by `tactic` (rest / join / improve) and by `age_s`, both already
+   on every fill row; `quote_uptime`, which the site can render but fill rows cannot give
+   (`status.json` gates count ticks, with no history); time at the arm-level limits (dollar delta
+   per underlying, gross contracts per event), where `inventory.time_at_limit` covers only the
+   per-market cap `q_max`. Nothing for `baseline`: v1 writes no mid at fill, markout or position
+   path. `spread` is against the mid stored with the fill, which the engine reads after the
+   print, so it already includes the print's own impact. The five `v2_niche_*ms` rungs report
+   identical fills and P&L to the cent; check whether the latency setting reaches the niche
+   ladder. *Done when:* a per-tactic table with n per arm, and the rung question answered.
+6. **Say what "unattributed" holds on the site** (website brief). The page's panel and
+   `check_paper_ab` already take `decomposition` {horizon_s, spread, adverse, carry,
+   unattributed}, `inventory` {mean_abs, limit, time_at_limit} and `fill_stats`; the payload
+   also carries `fees`, `unsplit`, `unsplit_fills`, `ledger_gap` and `adverse_by_horizon`, which
+   the page does not show. *How:* in `feed.js` `decompositionPanel`, print the ledger gap beside
+   "unattributed" while item 0 is open. *Done when:* the page does not present an accounting
+   difference as trading P&L.
+7. **Cleanup, second half (owner's call).** Removed on 2026-12-24, reached by no plist, session
    script, report, test or doc: `scripts/{analyze_candidates,backfill_missing,comprehensive_analysis,
    subsector_depth_analysis}.py`, `scripts/overnight_runner.sh` (called a `.venv` that no longer
    exists) and `src/pmm/analysis/{depth_metrics,metrics,ranking,time_of_day}.py`. Still outside the
@@ -302,25 +368,14 @@ report depth (item 4) was drafted and reverted unverified; robustness (item 5) w
    decide per tool whether it is still used; delete it with its README/`docs/trader_guide.md`/
    `MORNING.md` lines (MORNING.md still names `overnight_runner`). *Done when:* every remaining
    script is either reached by the session or named in "Running it".
-4. **Report depth, written but not verified** (offline, `scripts/ab_report.py`). Per v2 arm from
-   `fills.jsonl`: `decomposition` {horizon_s 60, spread = size x side x (mid_c - price_c), adverse =
-   size x (60s markout) - spread, carry = pnl + fees - spread - adverse, fees, unattributed_fills}
-   and `inventory` {mean_abs time-weighted per market from first fill to close (`t` +
-   `hours_to_close`), max_abs, markets, time_at_limit}. Not computable from what is recorded: any
-   of it for `baseline` (v1 writes no mid at fill, markout or position path), and time at limit
-   (the limits are a dollar delta per underlying and gross contracts per event; a fill row has
-   neither, nor the quoting mode; `events.jsonl` may). The 2026-12-24 draft passed two
-   hand-computed tests but was reverted: the report takes over five minutes on the full data, so
-   the run proving the old fields unchanged and the validator pass did not finish. *How:* rebuild
-   from that description, run old and new on a copy of `research/data/ab` one at a time, diff,
-   then `validate_predictions.py kalshi_mm_paper`. Still to add: fill age and tactic mix, quote
-   uptime. *Done when:* old fields identical, new ones validate, a test per figure.
-5. **Robustness not reviewed.** Check that `ab_report.py` refuses to write on empty or short data
-   and replaces its output atomically, that `run_report.sh` exits non-zero on failure, and that
-   every REST call in `kalshi/client.py` has a timeout and bounded retries. Add a test per guard. Also profile `ab_report.py --no-markouts`:
-   it ran over seven minutes on 166 MB of arm data on 2026-12-24, and `score_arm` replays every
-   fill of every arm on each run.
-6. **Professional-desk questions, not yet measured.** Free data: Kalshi REST market data and
+8. **Robustness, the rest.** `ab_report.py` now replaces `daily.jsonl` and its output by temp
+   file and rename. Still open: it scores an arm whose `portfolio.json` is missing or unreadable
+   as $0 (`load_portfolio` swallows the error) and appends that to `daily.jsonl`, where it
+   should refuse; `run_report.sh` always exits 0; the REST calls in `kalshi/client.py` are not
+   checked for timeouts and bounded retries (the live session imports it, so between sessions).
+   Add a test per guard. Also profile the report: `--no-markouts` took 3m11s of CPU on 240 MB on
+   2026-12-25, and `score_arm` replays every fill of every arm on each run.
+9. **Professional-desk questions, not yet measured.** Free data: Kalshi REST market data and
    `/historical/*` candles and trades (keyless), NWS `api.weather.gov` and NOAA NBM/HRRR/GFS and
    ECMWF open data for the weather series, BLS v1 for releases, Deribit DVOL and the Binance mirror
    for the crypto strikes. Questions: forecast-vs-market calibration per series; adverse selection
@@ -330,7 +385,7 @@ report depth (item 4) was drafted and reverted unverified; robustness (item 5) w
    a month for sports fair values; Predexon $49-249 a month or Tardis.dev (no Kalshi) for book
    history; Block Scholes GBP 499 a month for implied vol; Kalshi's fee schedule page could not be
    read (HTTP 429), so the maker-fee figures in `trader/fees.py` are unverified against it.
-7. **Owner's call.** The three `test_KNOWN_BUG_*` quoter defects are in v1, which is frozen as the
+10. **Owner's call.** The three `test_KNOWN_BUG_*` quoter defects are in v1, which is frozen as the
    baseline; decide whether v1 stays on `main` at all once phase 3 ends.
 
 - **Show the power figures on the site.** The report now carries `p_value`, `mde` and
