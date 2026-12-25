@@ -170,8 +170,6 @@ src/pmm/
     client.py               READ-ONLY REST client (no order methods, on purpose)
   analysis/
     taxonomy.py             ticker/title -> one of ~105 subsectors
-    depth_metrics.py        book-shape stats
-    metrics.py, ranking.py, time_of_day.py
   collector/snapshot.py     orderbook snapshot collection
   storage/parquet.py        parquet IO
   trader/
@@ -274,8 +272,8 @@ Known live-mode bugs (paper mode is unaffected, but fix before live):
 
 ## Future work
 
-Each item: what, why, how, done when. Nothing below is built; the 2026-12-24 review of this repo
-did not start (the time went to polymarket-btc-options), so the code is as of `ca8fdc0`.
+Each item: what, why, how, done when. The 2026-12-24 pass removed dead code only (item 3);
+report depth (item 4) was drafted and reverted unverified; robustness (item 5) was not started.
 
 1. **Order placement, agreed plan.** (1) Done: book + tape recorder
    (`research/data/ab/tape_{crypto,niche}.jsonl`, every print with five levels a side). (2) After
@@ -290,24 +288,38 @@ did not start (the time went to polymarket-btc-options), so the code is as of `c
 2. **Re-fit the skew coefficients.** After a week of sessions, re-fit the Binance imbalance slope
    from the recorded skew before changing `SPOT_BETA_BPS` (BTC 0.30, ETH 0.60); change it only
    between phases, and only if the out-of-sample fit at the target horizon beats the current value.
-3. **Cleanup not done.** Map what the live processes import (start at
-   `com.amar.pmm_paper_session` -> `scripts/session.py` -> `scripts/paper_launch.py` / `run_v2.py`,
-   and `run_report.sh` -> `scripts/ab_report.py`) and delete what nothing reaches. Candidates to
-   check, not yet verified: `src/pmm/analysis/`, `collector/`, `storage/`, and the older scripts
-   (`fast_scan`, `comprehensive_analysis`, `subsector_depth_analysis`, `generate_subsector_docs`,
-   `quoter_counterfactual`, `overnight_runner.sh`). The `baseline` arm runs v1 from
-   `.worktrees/baseline` at tag `paper-ab-baseline`, so `src/pmm/trader/` on `main` may be
-   deletable only if `scripts/ab_report.py` and the tests do not import it. Done when the suite is
-   green, every entry point imports, and the report JSON from old and new trees is identical.
-4. **Report depth not done** (offline, `scripts/ab_report.py`), mirroring polymarket-btc-options:
-   per-arm P&L split into spread capture, adverse selection (markout), inventory carry and fees;
-   time-weighted position, max and time at limit; fill age and tactic mix; quote uptime; per
-   comparison a p-value, minimum detectable effect and sessions needed, from the day-to-day
-   variance of the paired differences; a multiple-comparison summary across arms. New fields must
-   pass `validate_predictions.py kalshi_mm_paper`.
+3. **Cleanup, second half (owner's call).** Removed on 2026-12-24, reached by no plist, session
+   script, report, test or doc: `scripts/{analyze_candidates,backfill_missing,comprehensive_analysis,
+   subsector_depth_analysis}.py`, `scripts/overnight_runner.sh` (called a `.venv` that no longer
+   exists) and `src/pmm/analysis/{depth_metrics,metrics,ranking,time_of_day}.py`. Still outside the
+   import closure of what runs (`session.py` -> `paper_launch.py` -> `run_v2.py`, `run_report.sh` ->
+   `ab_report.py`, tests) but kept because a doc names them as operator tools: `scripts/{test_auth,
+   sector_scan,fast_scan,collect_snapshots,list_markets,status_tick,pnl_tracker,fee_report,
+   quoter_counterfactual,generate_subsector_docs,run_trader}.py`, `src/pmm/collector/`,
+   `src/pmm/storage/`, and `trader/runner.py` (the baseline arm runs the worktree's copy, not
+   `main`'s). `trader/{executor,quoter,risk}.py` are reached only by tests; v2 needs
+   `trader/{config,events_calendar,fees,position,schedule,subsector_tuning,universe}.py`. *How:*
+   decide per tool whether it is still used; delete it with its README/`docs/trader_guide.md`/
+   `MORNING.md` lines (MORNING.md still names `overnight_runner`). *Done when:* every remaining
+   script is either reached by the session or named in "Running it".
+4. **Report depth, written but not verified** (offline, `scripts/ab_report.py`). Per v2 arm from
+   `fills.jsonl`: `decomposition` {horizon_s 60, spread = size x side x (mid_c - price_c), adverse =
+   size x (60s markout) - spread, carry = pnl + fees - spread - adverse, fees, unattributed_fills}
+   and `inventory` {mean_abs time-weighted per market from first fill to close (`t` +
+   `hours_to_close`), max_abs, markets, time_at_limit}. Not computable from what is recorded: any
+   of it for `baseline` (v1 writes no mid at fill, markout or position path), and time at limit
+   (the limits are a dollar delta per underlying and gross contracts per event; a fill row has
+   neither, nor the quoting mode; `events.jsonl` may). The 2026-12-24 draft passed two
+   hand-computed tests but was reverted: the report takes over five minutes on the full data, so
+   the run proving the old fields unchanged and the validator pass did not finish. *How:* rebuild
+   from that description, run old and new on a copy of `research/data/ab` one at a time, diff,
+   then `validate_predictions.py kalshi_mm_paper`. Still to add: fill age and tactic mix, quote
+   uptime. *Done when:* old fields identical, new ones validate, a test per figure.
 5. **Robustness not reviewed.** Check that `ab_report.py` refuses to write on empty or short data
    and replaces its output atomically, that `run_report.sh` exits non-zero on failure, and that
-   every REST call in `kalshi/client.py` has a timeout and bounded retries. Add a test per guard.
+   every REST call in `kalshi/client.py` has a timeout and bounded retries. Add a test per guard. Also profile `ab_report.py --no-markouts`:
+   it ran over seven minutes on 166 MB of arm data on 2026-12-24, and `score_arm` replays every
+   fill of every arm on each run.
 6. **Professional-desk questions, not yet measured.** Free data: Kalshi REST market data and
    `/historical/*` candles and trades (keyless), NWS `api.weather.gov` and NOAA NBM/HRRR/GFS and
    ECMWF open data for the weather series, BLS v1 for releases, Deribit DVOL and the Binance mirror
