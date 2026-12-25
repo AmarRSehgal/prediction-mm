@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import random
+import statistics
 import sys
 import time
 from collections import defaultdict
@@ -123,6 +125,20 @@ def boot_ci(xs, seed=7):
     n = len(xs)
     m = sorted(sum(xs[rng.randrange(n)] for _ in range(n)) / n for _ in range(BOOT))
     return [round(m[int(0.025 * BOOT)], 4), round(m[int(0.975 * BOOT)], 4)]
+
+
+def power(diff: list[float]) -> dict:
+    """What the paired sample can and cannot show, by normal approximation on the per-day
+    differences: the two-sided p-value, the smallest true difference this many days would
+    detect (5% two-sided, 80% power), and how many more sessions the observed one needs."""
+    n = len(diff)
+    sd = statistics.stdev(diff) if n >= 2 else 0.0
+    if not sd:
+        return {"p_value": None, "mde": None, "sessions_to_detect": None}
+    mean = sum(diff) / n
+    return {"p_value": round(math.erfc(abs(mean) / (sd / math.sqrt(n)) / math.sqrt(2)), 4),
+            "mde": round(2.8 * sd / math.sqrt(n), 3),                 # 2.8 = z(0.975) + z(0.80)
+            "sessions_to_detect": max(0, math.ceil((2.8 * sd / mean) ** 2 - n)) if mean else None}
 
 
 def candles(client, ticker: str, t0: int, t1: int) -> dict[int, float]:
@@ -329,7 +345,10 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
         verdict = ("collecting" if n < MIN_DAYS or ci is None else
                    "better" if ci[0] > 0 else "worse" if ci[1] < 0 else "indistinguishable")
         comps.append({"treatment": t, "control": control, "metric": "pnl_per_day",
-                      "diff": round(sum(diff) / n, 3) if n else None, "ci": ci, "verdict": verdict})
+                      "diff": round(sum(diff) / n, 3) if n else None, "ci": ci, "verdict": verdict,
+                      **power(diff)})
+    tested = [c for c in comps if c["p_value"] is not None]
+    bonferroni = 0.05 / len(tested) if tested else None
     n_days = sum(1 for r in rows[1:] if r["date"] not in down)
     daily, prev = [], {}
     for r in rows:
@@ -349,6 +368,13 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
         "arms": arms, "comparisons": comps, "daily": daily, "latency_curve": latency_curve(arms),
         "skew_markouts": skew_markouts(data),
         "kill_criteria": KILL, "caveats": CAVEATS,
+        # Many arms against a control: at 5% each, some "better" verdicts are expected by chance.
+        "multiple_comparisons": {
+            "tests": len(tested), "alpha": 0.05, "bonferroni_alpha": bonferroni,
+            "expected_false_positives": round(0.05 * len(tested), 2),
+            "nominal": [f"{c['treatment']} vs {c['control']}" for c in tested if c["p_value"] < 0.05],
+            "survive_bonferroni": [f"{c['treatment']} vs {c['control']}" for c in tested
+                                   if c["p_value"] < bonferroni]},
     }
 
 
@@ -380,6 +406,12 @@ def main() -> int:
         print(f"  {r['name']:10} fills={r['fills']:5} pnl={r['pnl']:+8.2f} realized={r['realized']:+8.2f} "
               f"resolved={r['resolved_contracts']} passive={r['passive_exit_share']} exits={r['exits']} "
               f"markouts={r['markouts_c']}")
+    for c in doc["comparisons"]:
+        print(f"  {c['treatment']} - {c['control']}: {c['diff']} {c['ci']} -> {c['verdict']}"
+              f"  p={c['p_value']} mde={c['mde']} sessions_to_detect={c['sessions_to_detect']}")
+    mc = doc["multiple_comparisons"]
+    print(f"{mc['tests']} comparisons: {len(mc['nominal'])} below p=0.05 (about {mc['expected_false_positives']} "
+          f"expected by chance), {len(mc['survive_bonferroni'])} survive Bonferroni: {mc['survive_bonferroni']}")
     if a.output:
         Path(a.output).parent.mkdir(parents=True, exist_ok=True)
         Path(a.output).write_text(json.dumps(doc, indent=2))

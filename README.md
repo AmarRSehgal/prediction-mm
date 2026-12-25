@@ -320,3 +320,15 @@ did not start (the time went to polymarket-btc-options), so the code is as of `c
    read (HTTP 429), so the maker-fee figures in `trader/fees.py` are unverified against it.
 7. **Owner's call.** The three `test_KNOWN_BUG_*` quoter defects are in v1, which is frozen as the
    baseline; decide whether v1 stays on `main` at all once phase 3 ends.
+
+- **Show the power figures on the site.** The report now carries `p_value`, `mde` and
+  `sessions_to_detect` per comparison and a `multiple_comparisons` block (2026-12-24:
+  2 tests, v2_crypto vs baseline nominal at p=0.03, none survive Bonferroni; v2_niche
+  needs about 60 sessions to resolve). *How:* render them in the website's paper A/B
+  panel (`feed.js`, beside the comparison rows) and add a typed check in the site
+  validator's `check_paper_ab`. *Done when:* the Kalshi page states how many sessions
+  each open comparison still needs.
+- **Power for the skew arms.** Their comparisons are still "collecting", so all three
+  fields are null. *How:* nothing to build; re-read after five scored sessions and, if
+  `sessions_to_detect` exceeds ~60 for every skew arm, widen the tilt ladder rather
+  than wait. *Done when:* each skew arm has a number or a decision.
