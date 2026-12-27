@@ -24,6 +24,7 @@ import random
 import statistics
 import sys
 import time
+from bisect import bisect_left
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -32,10 +33,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
 from pmm.config import Config
 from pmm.kalshi.client import KalshiClient
-from pmm.trader.position import Fill, MarketPosition, load_portfolio
+from pmm.trader.position import Fill, MarketPosition, Portfolio
 from pmm.v2.engine import CRYPTO, NICHE
 
 DOWNTIME = Path.home() / "personal" / "automation" / "downtime.json"
+REPORT_LOG = Path(__file__).resolve().parents[1] / "logs" / "report.log"
 PHASE = 3
 PHASE_STARTED = "2026-11-04"
 # The machine move broke baseline (old key path) and both crypto arms (binance.com 451s US
@@ -172,8 +174,24 @@ def mid_at(series: dict[int, float], t: float) -> float | None:
     return None
 
 
-def score_arm(name: str, pf_path: Path, client, with_markouts: bool) -> dict:
-    pf = load_portfolio(pf_path, starting_cash=0.0)
+def report_cutoffs(log: Path) -> tuple[list[str], list[str]]:
+    """(UTC time, session day) of the last scheduled report of each day, from run_report.sh's
+    log. The arms are stopped before it runs, so a fill belongs to the first day whose report
+    came after it. A report runs at least 6h into its machine-local day or just after that
+    day's midnight, so nine hours back from UTC is the session day in any US time zone."""
+    by_day = {}
+    for line in log.read_text().splitlines() if log.exists() else []:
+        if line.endswith("report start ==="):
+            t = datetime.fromisoformat(line[4:23])
+            by_day[(t - timedelta(hours=9)).date().isoformat()] = line[4:23]
+    days = sorted(by_day)
+    return [by_day[d] for d in days], days
+
+
+def score_arm(name: str, pf_path: Path, client, with_markouts: bool, cutoffs=((), ())) -> dict:
+    # Not load_portfolio: it turns a missing or unreadable file into an empty book, scored as $0.
+    pf = Portfolio.from_json(json.loads(pf_path.read_text()))
+    gap = defaultdict(float)     # session day -> reported minus cash-flow pnl added that day
     by_exit = defaultdict(lambda: [0, 0.0])
     closed_contracts = 0
     per_market: list[float] = []
@@ -182,9 +200,18 @@ def score_arm(name: str, pf_path: Path, client, with_markouts: bool) -> dict:
     mk = defaultdict(list)
     for t, pos in pf.positions.items():
         replay = MarketPosition(ticker=t, subsector=pos.subsector)
+        cash = g0 = 0.0
         for f in pos.fills:
             prev, before = replay.yes_contracts, replay.realized_pnl
             replay.add_fill(f)
+            # realized + q x (mark - cost) minus cash + q x mark: the mark cancels, so the gap
+            # as of any day needs no history of marks.
+            cash -= ((f.price_dollars if f.side == "yes" else 1 - f.price_dollars)
+                     * (replay.yes_contracts - prev) + f.fee_dollars)
+            g = replay.realized_pnl - replay.yes_contracts * replay.avg_cost_dollars - cash
+            i = bisect_left(cutoffs[0], f.ts[:19])
+            gap[cutoffs[1][i] if i < len(cutoffs[1]) else None] += g - g0
+            g0 = g
             if f.order_id != "SETTLE":
                 fills += 1
                 contracts += f.count
@@ -233,6 +260,10 @@ def score_arm(name: str, pf_path: Path, client, with_markouts: bool) -> dict:
         "exits": exits,
         "per_market_pnl_ci": boot_ci(per_market),
         "markouts_c": {h: round(sum(v) / len(v), 3) for h, v in mk.items() if v} or None,
+        # pnl from the fills' cash flows plus the same marks. `pnl` above is the ledger's,
+        # which MarketPosition.add_fill overstates on partial closes (README, Future work 0).
+        "restated": {"pnl": round(total - sum(gap.values()), 2), "ledger_gap": round(sum(gap.values()), 2),
+                     "gap_by_day": dict(gap)},
     }
 
 
@@ -387,34 +418,11 @@ def down_dates() -> set[str]:
     return out
 
 
-def build(data: Path, client, with_markouts: bool = True, day: str | None = None) -> dict:
-    # Candle markouts cost one request per market, so only the three original arms pay
-    # for them; every v2 arm (ladder included) also carries its own live markouts.
-    arms = [score_arm(a, data / a / "portfolio.json", client, with_markouts and a in ("baseline", "v2_niche", "v2_crypto")) for a in ARMS]
-    for a in arms:
-        a["live_markouts_c"] = live_markouts(data / a["name"] / "fills.jsonl")
-        a["ladder"] = ladder_of(a["name"])
-        # v1 records no mid at fill, markout or position path, so baseline carries none of these.
-        if (data / a["name"] / "fills.jsonl").exists():
-            final = {t: 100 * p["last_mid_dollars"] for t, p in
-                     json.loads((data / a["name"] / "portfolio.json").read_text())["positions"].items()}
-            a.update(flow(data / a["name"] / "fills.jsonl", final,
-                          (CRYPTO if "crypto" in a["name"] else NICHE).edge.q_max, a["pnl"]))
-    daily_path = data / "daily.jsonl"
-    today = day or datetime.now().date().isoformat()
-    rows = [json.loads(x) for x in daily_path.read_text().splitlines()] if daily_path.exists() else []
-    rows = [r for r in rows if r["date"] != today] + [{"date": today, **{a["name"]: a["pnl"] for a in arms}}]
-    replace(daily_path, "".join(json.dumps(r) + "\n" for r in rows))
-    down = down_dates()
-    unscored = {r["date"] for r in rows if r["date"] < SCORED_FROM} - down
-    down |= unscored
+def compare(rows: list[dict], down: set[str]) -> tuple[dict, list[dict], dict]:
+    """Per-arm day-over-day deltas, the paired comparisons and the multiple-comparison block,
+    from cumulative daily rows."""
     deltas = {a: [(r1[a] - r0[a]) for r0, r1 in zip(rows, rows[1:])
                   if a in r0 and a in r1 and r1["date"] not in down] for a in ARMS}
-    for a in arms:
-        d = deltas[a["name"]]
-        a["units"] = len(d)
-        a["pnl_per_unit"] = round(sum(d) / len(d), 3) if d else None
-        a["pnl_per_unit_ci"] = boot_ci(d)
     comps = []
     for t, control in [("v2_niche", "baseline"), ("v2_crypto", "baseline")] + list(SKEW_CONTROL.items()):
         # Paired by day: an arm that joined later is compared only over the days both ran.
@@ -432,6 +440,61 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
                       **power(diff)})
     tested = [c for c in comps if c["p_value"] is not None]
     bonferroni = 0.05 / len(tested) if tested else None
+    # Many arms against a control: at 5% each, some "better" verdicts are expected by chance.
+    return deltas, comps, {
+        "tests": len(tested), "alpha": 0.05, "bonferroni_alpha": bonferroni,
+        "expected_false_positives": round(0.05 * len(tested), 2),
+        "nominal": [f"{c['treatment']} vs {c['control']}" for c in tested if c["p_value"] < 0.05],
+        "survive_bonferroni": [f"{c['treatment']} vs {c['control']}" for c in tested
+                               if c["p_value"] < bonferroni]}
+
+
+def build(data: Path, client, with_markouts: bool = True, day: str | None = None) -> dict:
+    # Candle markouts cost one request per market, so only the three original arms pay
+    # for them; every v2 arm (ladder included) also carries its own live markouts.
+    cutoffs = report_cutoffs(REPORT_LOG)
+    arms = [score_arm(a, data / a / "portfolio.json", client,
+                      with_markouts and a in ("baseline", "v2_niche", "v2_crypto"), cutoffs) for a in ARMS]
+    for a in arms:
+        a["live_markouts_c"] = live_markouts(data / a["name"] / "fills.jsonl")
+        a["ladder"] = ladder_of(a["name"])
+        # v1 records no mid at fill, markout or position path, so baseline carries none of these.
+        if (data / a["name"] / "fills.jsonl").exists():
+            final = {t: 100 * p["last_mid_dollars"] for t, p in
+                     json.loads((data / a["name"] / "portfolio.json").read_text())["positions"].items()}
+            a.update(flow(data / a["name"] / "fills.jsonl", final,
+                          (CRYPTO if "crypto" in a["name"] else NICHE).edge.q_max, a["pnl"]))
+    daily_path = data / "daily.jsonl"
+    today = day or datetime.now().date().isoformat()
+    rows = [json.loads(x) for x in daily_path.read_text().splitlines()] if daily_path.exists() else []
+    rows = [r for r in rows if r["date"] != today] + [{"date": today, **{a["name"]: a["pnl"] for a in arms}}]
+    replace(daily_path, "".join(json.dumps(r) + "\n" for r in rows))
+    down = down_dates()
+    unscored = {r["date"] for r in rows if r["date"] < SCORED_FROM} - down
+    down |= unscored
+    deltas, comps, mc = compare(rows, down)
+    for a in arms:
+        d = deltas[a["name"]]
+        a["units"] = len(d)
+        a["pnl_per_unit"] = round(sum(d) / len(d), 3) if d else None
+        a["pnl_per_unit_ci"] = boot_ci(d)
+    # The same statistics on the cash-flow pnl: each day's row less the ledger gap built up by then.
+    fixed = [dict(r) for r in rows]
+    for a in arms:
+        if "restated" not in a:
+            continue
+        gaps = a["restated"].pop("gap_by_day")
+        late = gaps.pop(None, 0.0)       # fills after the last scheduled report: in the newest row only
+        for r in fixed:
+            if a["name"] in r:
+                r[a["name"]] = round(r[a["name"]] - sum(v for d, v in gaps.items() if d <= r["date"])
+                                     - late * (r is fixed[-1]), 2)
+        a["restated"]["cumulative"] = {r["date"]: r[a["name"]] for r in fixed if a["name"] in r}
+    rdeltas, rcomps, rmc = compare(fixed, down)
+    for a in arms:
+        if "restated" in a:
+            d = rdeltas[a["name"]]
+            a["restated"].update(pnl_per_unit=round(sum(d) / len(d), 3) if d else None, pnl_per_unit_ci=boot_ci(d))
     n_days = sum(1 for r in rows[1:] if r["date"] not in down)
     daily, prev = [], {}
     for r in rows:
@@ -451,13 +514,8 @@ def build(data: Path, client, with_markouts: bool = True, day: str | None = None
         "arms": arms, "comparisons": comps, "daily": daily, "latency_curve": latency_curve(arms),
         "skew_markouts": skew_markouts(data),
         "kill_criteria": KILL, "caveats": CAVEATS,
-        # Many arms against a control: at 5% each, some "better" verdicts are expected by chance.
-        "multiple_comparisons": {
-            "tests": len(tested), "alpha": 0.05, "bonferroni_alpha": bonferroni,
-            "expected_false_positives": round(0.05 * len(tested), 2),
-            "nominal": [f"{c['treatment']} vs {c['control']}" for c in tested if c["p_value"] < 0.05],
-            "survive_bonferroni": [f"{c['treatment']} vs {c['control']}" for c in tested
-                                   if c["p_value"] < bonferroni]},
+        "multiple_comparisons": mc,
+        "restated": {"comparisons": rcomps, "multiple_comparisons": rmc},
     }
 
 

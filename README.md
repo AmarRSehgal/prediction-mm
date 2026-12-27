@@ -107,7 +107,12 @@ there to settlement or the last mark, and `unattributed`: fees, the fills that
 have no mid or markout, and `ledger_gap`; the four sum to `pnl`), an `inventory`
 block (time-weighted mean and max absolute position per market against the
 per-market limit, share of time at the limit and flat, contracts traded per
-contract-hour held) and `fill_stats` (median resting age). On the April record it
+contract-hour held) and `fill_stats` (median resting age). Every arm carries a
+`restated` block, the same P&L from its fills' cash flows plus open positions at
+the report's marks (`pnl`, `ledger_gap`, `cumulative` per day, `pnl_per_unit` and
+its interval), and the payload a top-level `restated` with the `comparisons` and
+`multiple_comparisons` recomputed on it; no published field reads from either
+(Future work 0). `research/restate.py` prints both side by side. On the April record it
 reproduces this README's table exactly (Wed session -$33.21: crossed -$34.72,
 passive +$0.83).
 
@@ -283,22 +288,30 @@ Each item: what, why, how, done when. The 2026-12-25 pass landed the report's `d
 `inventory` and `fill_stats` blocks and the first run of the order-placement study, and found
 item 0.
 
-0. **Reported P&L is wrong for every v2 arm (owner's call; the fix is in a module the live
-   arms import).** `MarketPosition.add_fill` (`src/pmm/trader/position.py`, the closing branch)
-   sets `avg_cost_dollars = price` whenever a closing fill leaves a position open, not only when
-   it flips, so a partial close moves the rest of the position's cost to the exit price and the
-   loss or gain on it is never realized. Measured 2026-12-25 against the cash flows of each
-   arm's own fill list, phase 3 to date: `v2_crypto` reports -$194.71, its fills sum to
-   -$346.66; `v2_niche` -$128.09 against -$184.01; the crypto ladder rungs are $117 to $159
-   better than their fills, the niche rungs $69.65; the four skew arms and `v2_crypto_ref` (two
-   sessions) differ by -$0.30 to -$2.87; `baseline` by $0.01. The
-   engine's loss limit and every published comparison with v1 read the wrong number, in the
-   older v2 arms' favour. The report shows the difference per arm as `decomposition.ledger_gap` and
-   `test_KNOWN_BUG_partial_close_resets_cost_basis_and_shows_as_ledger_gap` pins it. *How:*
-   between phases, reset the cost basis only when the position changes sign; until then, or
-   instead, have `score_arm` total each market from its fills' cash flows plus the mark
-   (offline, changes every published v2 number and the saved `daily.jsonl` history, so it needs
-   a decision on restating). *Done when:* `ledger_gap` is 0.00 for every arm.
+0. **Reported P&L is wrong for every v2 arm (owner's call: fix and restate, or not).**
+   `MarketPosition.add_fill` (`src/pmm/trader/position.py:82`) sets `avg_cost_dollars = price`
+   whenever a closing fill leaves a position open, not only when it flips, so a partial close
+   moves the rest of the position's cost to the exit price and the loss or gain on it is never
+   realized. The engine's loss limit reads the same number. The restatement is built and
+   published nowhere: the report's `restated` blocks (cash flows plus the same marks; the mark
+   cancels out of the difference, so past days need no history of marks) and
+   `research/restate.py`. Phase 3 to 2026-12-26, reported -> restated: `v2_crypto` -$194.71
+   -> -$346.66, `v2_niche` -$132.99 -> -$190.17, crypto rungs $116 to $159 worse each, niche
+   rungs -$126.28 -> -$195.66, `baseline` unchanged, the four skew arms and `v2_crypto_ref`
+   $0.15 worse to $2.65 better. Per day against v1 (n=45 days): `v2_niche` -$1.68 [-3.57,
+   +0.10], p=0.066, indistinguishable -> -$2.82 [-4.84, -0.75], p=0.006, worse; `v2_crypto`
+   -$3.57 [-6.79, -0.24], p=0.033 -> -$6.95 [-11.23, -2.74], p=0.001, worse still. Neither
+   survived Bonferroni (alpha 0.0083) as reported; both do restated. The skew comparisons have
+   two days each: their restated p-values (bookskew and skew vs ref print 0.0) are two
+   near-equal differences, not evidence. Days are assigned by the report times in
+   `logs/report.log`; 2026-11-14 has none, so its fills count from 11-15. *How:* at a phase
+   boundary replace the body of `add_fill` with `FixedPosition.add_fill` from
+   `tests/test_restatement.py` (partial close keeps the cost basis, flip resets it, full
+   close zeroes it; equal to cash flows on 200 random sequences) and delete
+   `test_KNOWN_BUG_partial_close_*`; decide whether `pnl`, `daily.jsonl` and the site switch to
+   the restated series for phase 3 or carry a caveat. A saved `realized_pnl` stays as the old code
+   wrote it, so the arms already at their loss limit (`v2_crypto`; `v2_crypto_375ms` has not
+   moved from -$197.07) need a decision on resetting too. *Done when:* `ledger_gap` is 0.00 for every arm, or the caveat is published.
 1. **Order placement, agreed plan.** (1) Done: book + tape recorder
    (`research/data/ab/tape_{crypto,niche}.jsonl`, every print with five levels a side). (2)
    Scaffolded: `research/queue_study.py` prints fill probability by queue ahead, 60s markout by
@@ -344,9 +357,23 @@ item 0.
    per underlying, gross contracts per event), where `inventory.time_at_limit` covers only the
    per-market cap `q_max`. Nothing for `baseline`: v1 writes no mid at fill, markout or position
    path. `spread` is against the mid stored with the fill, which the engine reads after the
-   print, so it already includes the print's own impact. The five `v2_niche_*ms` rungs report
-   identical fills and P&L to the cent; check whether the latency setting reaches the niche
-   ladder. *Done when:* a per-tactic table with n per arm, and the rung question answered.
+   print, so it already includes the print's own impact. *Done when:* a per-tactic table with n per arm.
+   **The niche latency ladder measures nothing (owner's call: the fix is in the paper venue,
+   so only between phases).** The five `v2_niche_*ms` rungs hold the same 12,712 fills, equal in
+   time, ticker, side, price and size (2026-12-26). The setting does reach each rung's venue
+   (`engine.py:108` -> `engine.py:140`, `PaperVenue(ack_s=, cancel_s=)`, `venue.py:67`), but
+   the venue acts on it only inside `advance`, which the engine calls once per decision step
+   (`engine.py:398`, then sleeps `step_s`, `engine.py:409`): an order can fill only once
+   `advance` has given it a queue position (`venue.py:95-101`; `on_print` skips orders without
+   one, `venue.py:109`), and a cancel lands only when `advance` deletes the order
+   (`venue.py:91`), until which it still fills. Orders are placed after `advance` in the same
+   step, so every latency up to `step_s` goes live, and every cancel lands, at the next step.
+   The niche ladder steps at 0.5s, so 0 to 500ms are one arm; the crypto ladder steps at 0.1s,
+   so its rungs are really 100, 200, 300, 400 and 500ms (shortest fill age 0.105s on the 0ms
+   rung, 0.514s on the 500ms rung). *How:* in `on_print`, take the queue position from the book
+   at the print for any order with `pr.t >= live_t` and none yet, and skip orders with
+   `cancel_t <= pr.t`; or step the niche ladder at 0.1s and relabel the rungs. *Done when:*
+   two niche rungs differ in fills, or the ladder is retired.
 6. **Say what "unattributed" holds on the site** (website brief). The page's panel and
    `check_paper_ab` already take `decomposition` {horizon_s, spread, adverse, carry,
    unattributed}, `inventory` {mean_abs, limit, time_at_limit} and `fill_stats`; the payload
@@ -368,12 +395,14 @@ item 0.
    decide per tool whether it is still used; delete it with its README/`docs/trader_guide.md`/
    `MORNING.md` lines (MORNING.md still names `overnight_runner`). *Done when:* every remaining
    script is either reached by the session or named in "Running it".
-8. **Robustness, the rest.** `ab_report.py` now replaces `daily.jsonl` and its output by temp
-   file and rename. Still open: it scores an arm whose `portfolio.json` is missing or unreadable
-   as $0 (`load_portfolio` swallows the error) and appends that to `daily.jsonl`, where it
-   should refuse; `run_report.sh` always exits 0; the REST calls in `kalshi/client.py` are not
-   checked for timeouts and bounded retries (the live session imports it, so between sessions).
-   Add a test per guard. Also profile the report: `--no-markouts` took 3m11s of CPU on 240 MB on
+8. **Robustness, the rest.** `ab_report.py` now refuses an arm whose `portfolio.json` is missing
+   or unreadable (it exits 1 before touching `daily.jsonl`; it used to score the arm $0).
+   Owner's calls, all in files the session runs: `run_report.sh` ends in `exit 0`, so
+   `session.py` logs "publish <day>: exit 0" and marks the day published when the report
+   failed (it does notify and skip the publish); `load_portfolio` (`trader/position.py`) still
+   turns an unreadable file into an empty book for the live arms, which would restart an arm
+   flat; `save_portfolio` writes in place, not by temp file and rename; the REST calls in
+   `kalshi/client.py` are not checked for timeouts and bounded retries. Add a test per guard. Also profile the report: `--no-markouts` took 3m11s of CPU on 240 MB on
    2026-12-25, and `score_arm` replays every fill of every arm on each run.
 9. **Professional-desk questions, not yet measured.** Free data: Kalshi REST market data and
    `/historical/*` candles and trades (keyless), NWS `api.weather.gov` and NOAA NBM/HRRR/GFS and
@@ -399,3 +428,13 @@ item 0.
   fields are null. *How:* nothing to build; re-read after five scored sessions and, if
   `sessions_to_detect` exceeds ~60 for every skew arm, widen the tilt ladder rather
   than wait. *Done when:* each skew arm has a number or a decision.
+- **Record when each daily row was taken (owner's call: it adds a field to `daily.jsonl`).**
+  The restated series assigns fills to days from the report start times in `logs/report.log`,
+  nine hours back from UTC; a rotated or missing log puts the whole gap in the newest row, and
+  a day with no logged report (2026-11-14) shares the next day's. *How:* have `build` write
+  the snapshot's UTC time into each row and `score_arm` cut on it. *Done when:*
+  `report_cutoffs` is deleted.
+- **Show the restatement on the site** (website brief, after the decision in item 0). The
+  payload carries `arms[].restated` {pnl, ledger_gap, cumulative, pnl_per_unit,
+  pnl_per_unit_ci} and `restated` {comparisons, multiple_comparisons}; the page and
+  `check_paper_ab` ignore both. *Done when:* the page shows one series and says which.
