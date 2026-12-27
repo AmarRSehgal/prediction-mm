@@ -151,3 +151,12 @@ def test_a_missing_or_unreadable_portfolio_is_not_scored_as_zero(tmp_path, monke
     with pytest.raises((FileNotFoundError, json.JSONDecodeError)):
         ab.build(tmp_path, client=None, with_markouts=False, day="2026-12-02")
     assert (tmp_path / "daily.jsonl").read_text() == '{"date": "2026-12-01", "v2_niche": -5.0}\n'
+
+
+def test_a_collecting_comparison_cannot_survive_the_correction():
+    rows = [{"date": f"2026-12-{d:02d}", "baseline": 0.0, "v2_niche": v, "v2_crypto": 0.0}
+            for d, v in enumerate((-1.0, -3.1, -4.9, -7.2), 1)]
+    _, comps, mc = ab.compare(rows, set())
+    niche = next(c for c in comps if c["treatment"] == "v2_niche")
+    assert niche["verdict"] == "collecting" and niche["p_value"] is not None
+    assert mc["nominal"] == [] and mc["survive_bonferroni"] == []

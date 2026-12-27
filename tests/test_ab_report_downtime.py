@@ -75,4 +75,4 @@ def test_power_and_multiple_comparisons_hand_computed(tmp_path, monkeypatch):
     assert [c["p_value"] for c in doc["comparisons"]] == [0.0001, 0.6015]
     assert doc["multiple_comparisons"] == {
         "tests": 2, "alpha": 0.05, "bonferroni_alpha": 0.025, "expected_false_positives": 0.1,
-        "nominal": ["v2_niche vs baseline"], "survive_bonferroni": ["v2_niche vs baseline"]}
+        "nominal": [], "survive_bonferroni": []}   # 4 days is under MIN_DAYS: still collecting

@@ -440,12 +440,14 @@ def compare(rows: list[dict], down: set[str]) -> tuple[dict, list[dict], dict]:
                       **power(diff)})
     tested = [c for c in comps if c["p_value"] is not None]
     bonferroni = 0.05 / len(tested) if tested else None
+    # Below MIN_DAYS a p-value is noise (two near-equal days give p = 0), so it cannot pass.
+    scored = [c for c in tested if c["verdict"] != "collecting"]
     # Many arms against a control: at 5% each, some "better" verdicts are expected by chance.
     return deltas, comps, {
         "tests": len(tested), "alpha": 0.05, "bonferroni_alpha": bonferroni,
         "expected_false_positives": round(0.05 * len(tested), 2),
-        "nominal": [f"{c['treatment']} vs {c['control']}" for c in tested if c["p_value"] < 0.05],
-        "survive_bonferroni": [f"{c['treatment']} vs {c['control']}" for c in tested
+        "nominal": [f"{c['treatment']} vs {c['control']}" for c in scored if c["p_value"] < 0.05],
+        "survive_bonferroni": [f"{c['treatment']} vs {c['control']}" for c in scored
                                if c["p_value"] < bonferroni]}
 
 
