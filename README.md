@@ -350,14 +350,27 @@ item 0.
    limit 5%); crypto is filled at or through the mid it records (median fill 2.5s after
    placing), so it has no spread to give. *How:* nothing to build; choose the phase 4 change
    from these. *Done when:* the phase 4 rule cites the term it is meant to move.
+   By tactic and quote age (`research/fill_decomp.py`, 2026-12-27, phase 3 to date, cents a
+   contract, 60s adverse, 95% CI clustered by day; crypto 37 days, niche 52):
+
+   | arm, group | contracts | spread | adverse |
+   |---|---|---|---|
+   | crypto improve / join / rest | 2,600 / 13,700 / 14,606 | +0.05 [-0.26, +0.35] / -0.24 [-0.30, -0.19] / -0.10 [-0.18, -0.02] | -0.97 [-2.06, +0.13] / -0.93 [-1.26, -0.60] / -1.46 [-1.81, -1.11] |
+   | crypto age <1s / 10-30s | 5,440 / 4,120 | -0.64 [-0.75, -0.53] / +0.22 [+0.14, +0.30] | -1.51 [-2.27, -0.75] / -0.95 [-1.23, -0.66] |
+   | niche improve / join / rest | 7,342 / 2,453 / 7,686 | +4.49 [+4.11, +4.87] / +1.07 [+0.88, +1.26] / +1.15 [+0.98, +1.31] | -2.15 [-2.43, -1.87] / -1.18 [-1.50, -0.87] / -1.79 [-2.13, -1.45] |
+   | niche age 1-3s / 100s+ | 590 / 3,693 | +1.45 [+1.03, +1.87] / +3.70 [+3.23, +4.18] | -2.47 [-3.32, -1.62] / -1.40 [-1.64, -1.16] |
+
+   Younger quotes are filled worse on both legs in both arms: crypto quotes under a second old
+   are filled through the mid; niche `improve` earns the most spread and pays the most adverse.
 5. **Report depth, the rest** (offline, `scripts/ab_report.py`, `flow()`). Not yet reported:
-   spread and adverse selection by `tactic` (rest / join / improve) and by `age_s`, both already
-   on every fill row; `quote_uptime`, which the site can render but fill rows cannot give
+   the tactic and age split above in the payload (it changes the report, so add it with a
+   payload diff on a data copy); `quote_uptime`, which the site can render but fill rows cannot give
    (`status.json` gates count ticks, with no history); time at the arm-level limits (dollar delta
    per underlying, gross contracts per event), where `inventory.time_at_limit` covers only the
    per-market cap `q_max`. Nothing for `baseline`: v1 writes no mid at fill, markout or position
    path. `spread` is against the mid stored with the fill, which the engine reads after the
-   print, so it already includes the print's own impact. *Done when:* a per-tactic table with n per arm.
+   print, so it already includes the print's own impact. *Done when:* the payload carries the
+   per-tactic table with n per arm.
    **The niche latency ladder measures nothing (owner's call: the fix is in the paper venue,
    so only between phases).** The five `v2_niche_*ms` rungs hold the same 12,712 fills, equal in
    time, ticker, side, price and size (2026-12-26). The setting does reach each rung's venue
@@ -431,9 +444,14 @@ item 0.
 - **Record when each daily row was taken (owner's call: it adds a field to `daily.jsonl`).**
   The restated series assigns fills to days from the report start times in `logs/report.log`,
   nine hours back from UTC; a rotated or missing log puts the whole gap in the newest row, and
-  a day with no logged report (2026-11-14) shares the next day's. *How:* have `build` write
-  the snapshot's UTC time into each row and `score_arm` cut on it. *Done when:*
-  `report_cutoffs` is deleted.
+  a day with no logged report (2026-11-14) shares the next day's. Failing loudly on such a
+  day was not built (2026-12-27): 2026-11-14 has a row and no `report start` line (the next
+  logged report is 2026-11-15T09:32Z), so a hard check would stop tonight's report. *How:*
+  either a small checked-in map of known gaps (day -> cutoff time, 2026-11-14 the only entry)
+  that `report_cutoffs` merges before raising on any other row date without a report, or
+  have `build` write the snapshot's UTC time beside `daily.jsonl` (not in its rows) and cut on
+  it. *Done when:* a row date without a cutoff raises, with a test, and the payload on a data
+  copy is unchanged.
 - **Show the restatement on the site** (website brief, after the decision in item 0). The
   payload carries `arms[].restated` {pnl, ledger_gap, cumulative, pnl_per_unit,
   pnl_per_unit_ci} and `restated` {comparisons, multiple_comparisons}; the page and
